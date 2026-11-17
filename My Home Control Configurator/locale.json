@@ -6,7 +6,9 @@
             "Name": "Name",
             "Device Type": "Gerätetyp",
             "myHomeControl Project": "myHomeControl Projekt",
-            "myHomeControl Configurator": "myHomeControl Konfigurator"
+            "myHomeControl Configurator": "myHomeControl Konfigurator",
+            "No EnOcean Gateway connected. Please select the EnOcean Gateway of the desired line as parent.": "Kein EnOcean Gateway verbunden. Bitte das EnOcean Gateway der gewünschten Linie als übergeordnete Instanz auswählen.",
+            "The connected EnOcean Gateway has no valid BaseID configured.": "Das verbundene EnOcean Gateway hat keine gültige BaseID konfiguriert."
         }
     }
 }

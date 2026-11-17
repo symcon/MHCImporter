@@ -29,6 +29,10 @@ Das Modul ermöglicht es aus myHomeControl exportierte XML-Dateien in IP-Symcon 
  Unter 'Instanz hinzufügen' kann das 'myHomeControl Importer'-Modul mithilfe des Schnellfilters gefunden werden.  
 	- Weitere Informationen zum Hinzufügen von Instanzen in der [Dokumentation der Instanzen](https://www.symcon.de/service/dokumentation/konzepte/instanzen/#Instanz_hinzufügen)
 
+Der Konfigurator muss mit dem EnOcean Gateway der gewünschten Linie als übergeordnete Instanz verbunden werden.
+Es werden nur die Geräte aus dem Projekt angezeigt, deren BaseID zu diesem Gateway passt. Neu erstellte Geräte werden mit diesem Gateway verbunden.
+Bei mehreren Linien wird pro Linie ein eigener Konfigurator angelegt.
+
 __Konfigurationsseite__:
 
 Name                  | Beschreibung

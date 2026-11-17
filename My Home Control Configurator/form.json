@@ -6,6 +6,12 @@
             "caption": "myHomeControl Project",
             "extensions": ".xml",
             "onChange": "MHCI_UIImport($id, $ImportFile);"
+        },
+        {
+            "type": "Label",
+            "name": "GatewayHint",
+            "caption": "",
+            "visible": false
         }
     ],
     "actions": [

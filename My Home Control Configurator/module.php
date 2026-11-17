@@ -50,9 +50,44 @@ declare(strict_types=1);
             //Never delete this line!
             parent::ApplyChanges();
 
+            // We are not interested in any telegrams. We only need the connection to the gateway
+            $this->SetReceiveDataFilter('^$');
+
             if ($this->ReadPropertyString('ImportFile') != '') {
                 $this->UIImport($this->ReadPropertyString('ImportFile'));
             }
+        }
+
+        public function ReceiveData($JSONString)
+        {
+            // Nothing to do. The configurator does not process any telegrams
+            return '';
+        }
+
+        private function getGatewayID(): int
+        {
+            $gatewayID = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+            if ($gatewayID && IPS_InstanceExists($gatewayID)) {
+                return $gatewayID;
+            }
+            return 0;
+        }
+
+        private function getBaseID(): string
+        {
+            $gatewayID = $this->getGatewayID();
+            if (!$gatewayID) {
+                return '';
+            }
+            $configuration = json_decode(IPS_GetConfiguration($gatewayID), true);
+            if (!isset($configuration['BaseID'])) {
+                return '';
+            }
+            $baseID = strtoupper(preg_replace('/[^0-9A-Fa-f]/', '', strval($configuration['BaseID'])));
+            if (!$baseID || (hexdec($baseID) == 0)) {
+                return '';
+            }
+            return str_pad($baseID, 8, '0', STR_PAD_LEFT);
         }
 
         public function GetConfigurationForm(): string
@@ -61,12 +96,28 @@ declare(strict_types=1);
             if (($this->ReadPropertyString('ImportFile') != '')) {
                 $data['actions'][0]['values'] = $this->createConfiguratorValues($this->ReadPropertyString('ImportFile'));
             }
+
+            // Show a hint if we cannot get a valid BaseID from the connected gateway
+            if (!$this->getGatewayID()) {
+                $data['elements'][1]['caption'] = 'No EnOcean Gateway connected. Please select the EnOcean Gateway of the desired line as parent.';
+                $data['elements'][1]['visible'] = true;
+            } elseif (!$this->getBaseID()) {
+                $data['elements'][1]['caption'] = 'The connected EnOcean Gateway has no valid BaseID configured.';
+                $data['elements'][1]['visible'] = true;
+            }
+
             return json_encode($data);
         }
 
         private function createConfiguratorValues(String $File)
         {
             if (strlen($File) == 0) {
+                return [];
+            }
+
+            // Without the BaseID of the connected gateway we cannot decide which devices belong to our line
+            $gatewayBaseID = $this->getBaseID();
+            if (!$gatewayBaseID) {
                 return [];
             }
 
@@ -103,44 +154,36 @@ declare(strict_types=1);
                     $baseID = false;
                     while ($parentID != 0 && $baseID === false) {
                         $baseID = $getBaseIDByParentID($parentID);
-                        $parentID = array_search($parentID, array_column($configurator, 'id'));
+                        // Continue with the parent of the current node
+                        $index = array_search($parentID, array_column($configurator, 'id'));
+                        $parentID = ($index === false) ? 0 : $configurator[$index]['parent'];
                     }
                     if ($baseID !== false) {
                         $device['baseID'] = $baseID;
-                        if (isset($device['create'])) {
-                            array_pop($device['create']);
-                            array_pop($device['create']);
-                            $this->addGatewayIO($device);
-                        }
                     }
                 }
             }
-            return $configurator;
-        }
+            unset($device);
 
-        private function addGatewayIO(&$device)
-        {
-            if (isset($device['create'])) {
-                // Gateway
-                $fgw14 = isset($device['baseID']) && (hexdec($device['baseID']) & 0x0000FFFF) === 0;
-                $gateway = [
-                        'name' => $fgw14 ? 'FGW14 Gateway' : 'LAN Gateway',
-                        'moduleID' => '{A52FEFE9-7858-4B8E-A96E-26E15CB944F7}', // EnOcean Gateway;
-                        'configuration' => [
-                            'GatewayMode' => $fgw14 ? 4 : 3 // LAN Gateway
-                        ]
-                    ];
-                if ($fgw14) {
-                    $gateway['configuration']['BaseID'] = $device['baseID'];
-                }
-                $device['create'][] = $gateway;
-                // I/O
-                $device['create'][] = [
-                    'moduleID' => '{6DC3D946-0D31-450F-A8C6-C42DB8D7D4F1}', // Serial Port
-                    'configuration' => new stdClass(),
-                ];
-                $this->SendDebug('Create', json_encode($device['create']), 0);
-            }
+            // Only keep devices which belong to the line of the connected gateway
+            // Devices without any BaseID are not bound to a line and are always shown
+            $sameLine = function ($baseID) use ($gatewayBaseID) {
+                return (hexdec($baseID) & 0xFFFFFF80) == (hexdec($gatewayBaseID) & 0xFFFFFF80);
+            };
+            $configurator = array_values(array_filter($configurator, function ($device) use ($sameLine) {
+                return !isset($device['address']) || !isset($device['baseID']) || $sameLine($device['baseID']);
+            }));
+
+            // Remove categories which do not contain any devices anymore
+            do {
+                $usedParents = array_column($configurator, 'parent');
+                $count = count($configurator);
+                $configurator = array_values(array_filter($configurator, function ($device) use ($usedParents) {
+                    return isset($device['address']) || in_array($device['id'], $usedParents);
+                }));
+            } while ($count != count($configurator));
+
+            return $configurator;
         }
 
         public function UIImport($File)
@@ -241,13 +284,11 @@ declare(strict_types=1);
                     if ($supported) {
                         $guid = self::GUID_MAP[$typename];
                         $device['create'] = [
-                            [
-                                'moduleID' => $guid,
-                                'location' => array_slice($path, 0, count($path) - 1),
-                                'configuration' => [
-                                    'DeviceID' => $attributes['Address_hex'],
-                                ],
-                            ]
+                            'moduleID' => $guid,
+                            'location' => array_slice($path, 0, count($path) - 1),
+                            'configuration' => [
+                                'DeviceID' => $attributes['Address_hex'],
+                            ],
                         ];
                         $device['instanceID'] = $this->searchDevice($attributes['Address_hex'], $guid);
                     }
@@ -256,29 +297,26 @@ declare(strict_types=1);
                 case 'Actuator':
                     if ($supported) {
                         $guid = self::GUID_MAP[$typename];
-                        $create =
-                        [
-                            [
-                                'moduleID' => $guid,
-                                'location' => array_slice($path, 0, count($path) - 1),
-                                'configuration' => [
-                                    'DeviceID' => intval($attributes['Address']),
-                                ],
-                            ]
+                        $create = [
+                            'moduleID' => $guid,
+                            'location' => array_slice($path, 0, count($path) - 1),
+                            'configuration' => [
+                                'DeviceID' => intval($attributes['Address']),
+                            ],
                         ];
                         if ($guid == '{1463CAE7-C7D5-4623-8539-DD7ADA6E92A9}' /*Eltako Shutter*/) {
-                            $create[0]['configuration']['EmulateStatus'] = false; /* Interferes with ShutterControl */
+                            $create['configuration']['EmulateStatus'] = false; /* Interferes with ShutterControl */
                         }
                         // FIXME: We may only need to set this if $subtype is 7
                         if ($guid == '{FD46DA33-724B-489E-A931-C00BFD0166C9}' /*Eltako Switch*/) {
-                            $create[0]['configuration']['Mode'] = 1; /* A5-38-08 */
+                            $create['configuration']['Mode'] = 1; /* A5-38-08 */
                         }
                         if ($guid == '{7C25F5A6-ED34-4FB4-8A6D-D49DFE636CDC}' /*Eltako FHK14*/) {
-                            $create[0]['configuration']['Mode'] = 2; /* GFVS */
+                            $create['configuration']['Mode'] = 2; /* GFVS */
 
                             // MyHomeControl is not setting the SensorAddr* for those devices
                             // Workaround this issue manually
-                            $create[0]['configuration']['ReturnID'] = sprintf("%08X", $attributes['Address']);
+                            $create['configuration']['ReturnID'] = sprintf("%08X", $attributes['Address']);
 
                             // If we want find a matching RoomTemperatureControl device
                             // we can set the Mode to 3 (GFVS with SR0x) and set the ThermostatID accordingly
@@ -295,8 +333,8 @@ declare(strict_types=1);
                                 }
                             }
                             if ($thermostatId) {
-                                $create[0]['configuration']['Mode'] = 3; /* GFVS with SR0x */
-                                $create[0]['configuration']['ThermostatID'] = sprintf("%08X", $thermostatId);
+                                $create['configuration']['Mode'] = 3; /* GFVS with SR0x */
+                                $create['configuration']['ThermostatID'] = sprintf("%08X", $thermostatId);
                             }
                         }
                         $device['instanceID'] = $this->searchDevice(intval($attributes['Address']), $guid);
@@ -307,7 +345,7 @@ declare(strict_types=1);
                                 // EF0010XX -> 000000XX
                                 $returnID = '000000' . substr($returnID, strlen($returnID) - 2, 4);
                             }
-                            $create[0]['configuration']['ReturnID'] = $returnID;
+                            $create['configuration']['ReturnID'] = $returnID;
                         }
                         $device['create'] = $create;
                     }
@@ -318,8 +356,6 @@ declare(strict_types=1);
                 default:
                     break;
             }
-            $this->addGatewayIO($device);
-
             $configurator[] = $device;
         }
 
@@ -342,9 +378,10 @@ declare(strict_types=1);
 
         private function searchDevice($deviceID, $guid): int
         {
+            $gatewayID = $this->getGatewayID();
             $ids = IPS_GetInstanceListByModuleID($guid);
             foreach ($ids as $id) {
-                if (IPS_GetProperty($id, 'DeviceID') == $deviceID) {
+                if ((IPS_GetProperty($id, 'DeviceID') == $deviceID) && (IPS_GetInstance($id)['ConnectionID'] == $gatewayID)) {
                     return $id;
                 }
             }
