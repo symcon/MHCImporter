@@ -94,7 +94,23 @@ declare(strict_types=1);
         {
             $data = json_decode(file_get_contents(__DIR__ . '/form.json'), true);
             if (($this->ReadPropertyString('ImportFile') != '')) {
-                $data['actions'][0]['values'] = $this->createConfiguratorValues($this->ReadPropertyString('ImportFile'));
+                $analysis = $this->analyzeImport($this->ReadPropertyString('ImportFile'));
+                foreach ($data['actions'] as &$action) {
+                    switch ($action['name']) {
+                        case 'BaseIDHint':
+                            $action['caption'] = $this->getForeignHint($analysis);
+                            $action['visible'] = $action['caption'] != '';
+                            break;
+                        case 'Configurator':
+                            $action['values'] = $analysis['values'];
+                            break;
+                        case 'BaseIDAlert':
+                            $action['popup']['items'][0]['caption'] = $this->getForeignAlert($analysis);
+                            $action['visible'] = $action['popup']['items'][0]['caption'] != '';
+                            break;
+                    }
+                }
+                unset($action);
             }
 
             // Show a hint if we cannot get a valid BaseID from the connected gateway
@@ -109,22 +125,25 @@ declare(strict_types=1);
             return json_encode($data);
         }
 
-        private function createConfiguratorValues(String $File)
+        // Returns the values for the configurator and counts how many devices are on the line
+        // of the connected gateway (matching) and how many are on other lines (foreign, by BaseID)
+        private function analyzeImport(String $File): array
         {
-            if (strlen($File) == 0) {
-                return [];
-            }
-
-            // Without the BaseID of the connected gateway we cannot decide which devices belong to our line
             $gatewayBaseID = $this->getBaseID();
-            if (!$gatewayBaseID) {
-                return [];
+            $result = [
+                'values'        => [],
+                'gatewayBaseID' => $gatewayBaseID,
+                'matching'      => 0,
+                'foreign'       => [],
+            ];
+            if (strlen($File) == 0) {
+                return $result;
             }
 
             $xml = simplexml_load_string(base64_decode($File), null, LIBXML_NOCDATA);
             $array = json_decode(json_encode($xml), true);
             if (!array_key_exists('DeviceAddresses', $array)) {
-                return [];
+                return $result;
             }
 
             $configurator = [];
@@ -165,11 +184,30 @@ declare(strict_types=1);
             }
             unset($device);
 
+            $sameLine = function ($baseID) use ($gatewayBaseID) {
+                return $gatewayBaseID && ((hexdec($baseID) & 0xFFFFFF80) == (hexdec($gatewayBaseID) & 0xFFFFFF80));
+            };
+
+            // Count the devices per line, so we can tell the user why devices are missing
+            foreach ($configurator as $device) {
+                if (isset($device['address']) && isset($device['baseID'])) {
+                    if ($sameLine($device['baseID'])) {
+                        $result['matching']++;
+                    } else {
+                        $baseID = str_pad($device['baseID'], 8, '0', STR_PAD_LEFT);
+                        $result['foreign'][$baseID] = ($result['foreign'][$baseID] ?? 0) + 1;
+                    }
+                }
+            }
+            ksort($result['foreign']);
+
+            // Without the BaseID of the connected gateway we cannot decide which devices belong to our line
+            if (!$gatewayBaseID) {
+                return $result;
+            }
+
             // Only keep devices which belong to the line of the connected gateway
             // Devices without any BaseID are not bound to a line and are always shown
-            $sameLine = function ($baseID) use ($gatewayBaseID) {
-                return (hexdec($baseID) & 0xFFFFFF80) == (hexdec($gatewayBaseID) & 0xFFFFFF80);
-            };
             $configurator = array_values(array_filter($configurator, function ($device) use ($sameLine) {
                 return !isset($device['address']) || !isset($device['baseID']) || $sameLine($device['baseID']);
             }));
@@ -183,12 +221,50 @@ declare(strict_types=1);
                 }));
             } while ($count != count($configurator));
 
-            return $configurator;
+            $result['values'] = $configurator;
+            return $result;
+        }
+
+        // Text for the label above the configurator. Empty if all devices are on the line of the gateway
+        private function getForeignHint(array $analysis): string
+        {
+            if (!$analysis['foreign']) {
+                return '';
+            }
+            $lines = [];
+            foreach ($analysis['foreign'] as $baseID => $count) {
+                $lines[] = sprintf('%s: %d', $baseID, $count);
+            }
+            return sprintf($this->Translate('%d devices are on a different BaseID and are not shown (%s)'), array_sum($analysis['foreign']), implode(', ', $lines));
+        }
+
+        // Text for the alert. Only set if it is unambiguous that the project belongs to another BaseID:
+        // No device is on the line of the gateway and all other devices share one single BaseID
+        private function getForeignAlert(array $analysis): string
+        {
+            if (($analysis['matching'] > 0) || (count($analysis['foreign']) != 1)) {
+                return '';
+            }
+            $baseID = array_key_first($analysis['foreign']);
+            $count = $analysis['foreign'][$baseID];
+            if ($analysis['gatewayBaseID']) {
+                return sprintf($this->Translate('None of the devices match the connected EnOcean Gateway. %d devices of the project are on BaseID %s, but the gateway uses BaseID %s. Please check if the correct gateway is connected.'), $count, $baseID, $analysis['gatewayBaseID']);
+            }
+            return sprintf($this->Translate('%d devices of the project are on BaseID %s, but there is no EnOcean Gateway with a valid BaseID connected.'), $count, $baseID);
         }
 
         public function UIImport($File)
         {
-            $this->UpdateFormField('Configurator', 'values', json_encode($this->createConfiguratorValues($File)));
+            $analysis = $this->analyzeImport($File);
+            $this->UpdateFormField('Configurator', 'values', json_encode($analysis['values']));
+
+            $hint = $this->getForeignHint($analysis);
+            $this->UpdateFormField('BaseIDHint', 'caption', $hint);
+            $this->UpdateFormField('BaseIDHint', 'visible', $hint != '');
+
+            $alert = $this->getForeignAlert($analysis);
+            $this->UpdateFormField('BaseIDAlertText', 'caption', $alert);
+            $this->UpdateFormField('BaseIDAlert', 'visible', $alert != '');
         }
 
         private function createId($path, &$configurator, &$id)

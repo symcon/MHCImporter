@@ -16,6 +16,12 @@
     ],
     "actions": [
         {
+            "type": "Label",
+            "name": "BaseIDHint",
+            "caption": "",
+            "visible": false
+        },
+        {
             "type": "Configurator",
             "name": "Configurator",
             "discoveryInterval": 300,
@@ -48,6 +54,21 @@
                 "direction": "ascending"
             },
             "values": []
+        },
+        {
+            "type": "PopupAlert",
+            "name": "BaseIDAlert",
+            "visible": false,
+            "popup": {
+                "caption": "Different BaseID",
+                "items": [
+                    {
+                        "type": "Label",
+                        "name": "BaseIDAlertText",
+                        "caption": ""
+                    }
+                ]
+            }
         }
     ],
     "status": []
